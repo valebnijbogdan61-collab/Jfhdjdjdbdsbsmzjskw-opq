@@ -1,0 +1,77 @@
+name: Build Igry Link (PC + Android)
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  pc:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack project zip
+        shell: pwsh
+        run: |
+          $z = Get-ChildItem -Filter "ignite-link-pc*.zip" | Sort-Object Name | Select-Object -Last 1
+          Expand-Archive -Path $z.FullName -DestinationPath proj
+          $s = Get-ChildItem proj -Recurse -Filter server.py | Select-Object -First 1
+          "PROJ=$($s.DirectoryName)" | Out-File -FilePath $env:GITHUB_ENV -Append
+          Get-ChildItem $s.DirectoryName
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.8'
+          architecture: x64
+      - name: Build exe
+        shell: pwsh
+        working-directory: ${{ env.PROJ }}
+        run: |
+          pip install -r requirements.txt pyinstaller
+          pyinstaller --onefile --noconsole --name IgryLink --add-data "icon.png;." server.py
+      - name: Publish release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "pc-v${{ github.run_number }}" "$env:PROJ/dist/IgryLink.exe" --title "Igry Link PC" --notes "Windows server. Needs FFmpeg in PATH."
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IgryLink-exe
+          path: ${{ env.PROJ }}/dist/IgryLink.exe
+  android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack project zip
+        run: |
+          unzip -q "$(ls ignite-link-android*.zip | sort | tail -1)" -d proj
+          P=$(dirname "$(find proj -name settings.gradle.kts | head -1)")
+          echo "PROJ=$GITHUB_WORKSPACE/$P" >> $GITHUB_ENV
+          ls "$P"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v3
+        with:
+          gradle-version: 8.7
+      - name: Build debug APK
+        working-directory: ${{ env.PROJ }}
+        run: |
+          for i in 1 2 3; do
+            gradle :app:assembleDebug --no-daemon && break
+            if [ "$i" = "3" ]; then exit 1; fi
+            echo "Try $i failed, waiting 60 s"
+            sleep 60
+          done
+      - name: Rename APK
+        run: cp "$PROJ/app/build/outputs/apk/debug/app-debug.apk" IgryLink.apk
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "android-v${{ github.run_number }}" IgryLink.apk --title "Igry Link Android" --notes "Android client"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: IgryLink-apk
+          path: IgryLink.apk
